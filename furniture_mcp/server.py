@@ -95,7 +95,8 @@ def create_app(env: Mapping[str, str] | None = None, *, jwks_client=None, archiv
 
     verifier = Auth0Verifier(
         issuer=settings.issuer, resource=settings.resource, owner_sub=settings.owner_sub,
-        client_id=settings.client_id, max_token_lifetime=900,
+        client_id=settings.client_id, extra_client_ids=settings.extra_client_ids,
+        max_token_lifetime=900,
         min_issued_at=settings.min_issued_at, client=jwks_client,
     )
     if settings.archive_backend == 'http':
@@ -133,7 +134,7 @@ def create_app(env: Mapping[str, str] | None = None, *, jwks_client=None, archiv
     def guard(scopes):
         token = get_access_token()
         valid = (token is not None and token.subject == settings.owner_sub
-                 and token.client_id == settings.client_id and token.resource == settings.resource
+                 and token.client_id in settings.client_ids and token.resource == settings.resource
                  and token.claims == {"iss": settings.issuer}
                  and token.expires_at is not None and token.expires_at > time.time())
         if valid and set(scopes) <= set(token.scopes):
@@ -218,7 +219,37 @@ def create_app(env: Mapping[str, str] | None = None, *, jwks_client=None, archiv
     # Resource metadata is public SDK output; its scopes describe available grants.
     # The SDK currently derives it from required_scopes, so use a wire response
     # wrapper limited to this public metadata response (no archive data).
-    return ResourceMetadataBoundary(PrivacyBoundary(app), _oauth_request_scopes(SCOPES))
+    # The SDK's 401/403 challenge omits scope=; MCP clients such as Claude read it
+    # first to choose which scopes to request, so add it on the wire.
+    return ResourceMetadataBoundary(
+        ScopeChallengeBoundary(PrivacyBoundary(app), _oauth_request_scopes(SCOPES)),
+        _oauth_request_scopes(SCOPES))
+
+
+class ScopeChallengeBoundary:
+    """Add scope="..." to Bearer challenges that lack it. Never relaxes a status."""
+
+    def __init__(self, app, scopes):
+        self.app = app
+        self.scope_param = f', scope="{" ".join(scopes)}"'.encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def challenge_send(message):
+            if (message["type"] == "http.response.start"
+                    and message.get("status") in (401, 403)):
+                headers = []
+                for name, value in message.get("headers", []):
+                    if (name.lower() == b"www-authenticate" and value.startswith(b"Bearer ")
+                            and b"scope=" not in value):
+                        value = value + self.scope_param
+                    headers.append((name, value))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, challenge_send)
 
 
 class ResourceMetadataBoundary:

@@ -451,3 +451,39 @@ def test_unsafe_configuration_rejected_without_network(setting, value):
     values = {"issuer": ISSUER, "resource": RESOURCE, "owner_sub": OWNER, "client_id": CLIENT_ID, setting: value}
     with pytest.raises(ValueError):
         Auth0Verifier(**values)
+
+
+SECOND_CLIENT = "fixture-claude-client"
+
+
+def test_extra_client_is_accepted_and_reported_as_its_own_client(private_key):
+    jwks = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"keys": [jwk(private_key)]})), trust_env=False)
+    try:
+        verifier = Auth0Verifier(issuer=ISSUER, resource=RESOURCE, owner_sub=OWNER, client_id=CLIENT_ID,
+                                 extra_client_ids=(SECOND_CLIENT,), client=jwks)
+        first = run(verifier.verify_token(signed(private_key, payload=claims())))
+        second = run(verifier.verify_token(signed(private_key, payload=claims(azp=SECOND_CLIENT))))
+        assert first is not None and first.client_id == CLIENT_ID
+        assert second is not None and second.client_id == SECOND_CLIENT
+        assert second.subject == OWNER and second.resource == RESOURCE
+        for azp in ("another-client", SECOND_CLIENT + " ", [SECOND_CLIENT], "*"):
+            assert run(verifier.verify_token(signed(private_key, payload=claims(azp=azp)))) is None
+        # Extra client still needs the owner, audience and scope claim.
+        for override in ({"sub": "auth0|other-owner"}, {"aud": "https://other.invalid/mcp"}):
+            assert run(verifier.verify_token(signed(private_key, payload=claims(azp=SECOND_CLIENT, **override)))) is None
+        payload = claims(azp=SECOND_CLIENT)
+        del payload["scope"]
+        assert run(verifier.verify_token(signed(private_key, payload=payload))) is None
+    finally:
+        run(jwks.aclose())
+
+
+@pytest.mark.parametrize("extra", [
+    [SECOND_CLIENT], (CLIENT_ID,), ("",), (None,), (SECOND_CLIENT, SECOND_CLIENT),
+    ("a", "b", "c", "d"),
+])
+def test_unsafe_extra_client_configuration_is_rejected(extra):
+    with pytest.raises(ValueError):
+        Auth0Verifier(issuer=ISSUER, resource=RESOURCE, owner_sub=OWNER, client_id=CLIENT_ID,
+                      extra_client_ids=extra)

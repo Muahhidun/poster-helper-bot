@@ -44,6 +44,16 @@ def _opaque(value: str, maximum: int = 256) -> bool:
             and all(32 < ord(c) < 127 for c in value) and value != "*")
 
 
+def _client_list(value: str) -> tuple[str, ...]:
+    """Comma-separated client IDs; empty means none. Blank entries are invalid."""
+    if not value:
+        return ()
+    parts = tuple(part.strip() for part in value.split(","))
+    if any(not part for part in parts):
+        raise ValueError("Blank client ID")
+    return parts
+
+
 @dataclass(frozen=True)
 class MCPSettings:
     enabled: bool = False
@@ -51,6 +61,9 @@ class MCPSettings:
     resource: str = ""
     owner_sub: str = ""
     client_id: str = ""
+    # Optional extra pre-registered clients (e.g. Claude beside ChatGPT). Each
+    # still needs the same owner, audience, issuer, lifetime and read scopes.
+    extra_client_ids: tuple[str, ...] = ()
     storage_dir: str = ""
     instance_id: str = ""
     allowed_chat_ids: frozenset[str] = frozenset()
@@ -60,6 +73,10 @@ class MCPSettings:
     archive_backend: str = "sqlite"
     archive_url: str = ""
     archive_token: str = field(default="", repr=False)
+
+    @property
+    def client_ids(self) -> tuple[str, ...]:
+        return (self.client_id, *self.extra_client_ids)
 
     @property
     def chat_ids(self) -> frozenset[str]:
@@ -78,6 +95,7 @@ class MCPSettings:
                 resource=env.get("FURNITURE_MCP_RESOURCE_URL", ""),
                 owner_sub=env.get("FURNITURE_MCP_OWNER_SUB", ""),
                 client_id=env.get("FURNITURE_MCP_AUTH0_CLIENT_ID", ""),
+                extra_client_ids=_client_list(env.get("FURNITURE_MCP_AUTH0_EXTRA_CLIENT_IDS", "")),
                 storage_dir=env.get("FURNITURE_STORAGE_DIR", ""),
                 instance_id=env.get("FURNITURE_INSTANCE_ID", ""),
                 allowed_chat_ids=chat_ids(env.get("FURNITURE_CHAT_IDS", "")),
@@ -98,6 +116,9 @@ class MCPSettings:
             return
         valid = (_https_url(self.issuer, "/") and _https_url(self.resource, "/mcp")
                  and _opaque(self.owner_sub) and _opaque(self.client_id)
+                 and type(self.extra_client_ids) is tuple and len(self.extra_client_ids) <= 3
+                 and all(_opaque(c) and "," not in c for c in self.extra_client_ids)
+                 and len(set(self.client_ids)) == len(self.client_ids)
                  and _opaque(self.instance_id) and type(self.min_issued_at) is int
                  and 0 <= self.min_issued_at <= 253402300799)
         if self.archive_backend == "sqlite":

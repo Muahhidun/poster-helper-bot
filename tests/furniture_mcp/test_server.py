@@ -538,3 +538,66 @@ print("isolated-import-ok")
                                  "PYTHON_DOTENV_DISABLED": "1"}, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "isolated-import-ok"
+
+
+CLAUDE_CLIENT_ID = "fakeclaudeclient"
+REQUESTED_SCOPES = f"{MESSAGE_SCOPE} {ATTACHMENT_SCOPE} offline_access"
+
+
+@pytest.fixture
+def two_client_wire(saved_archive, signing_key, tokens):
+    root, _rows, _insert = saved_archive
+    env = environment(root)
+    env["FURNITURE_MCP_AUTH0_EXTRA_CLIENT_IDS"] = CLAUDE_CLIENT_ID
+    with running_app(env, signing_key, tokens) as client:
+        yield client
+
+
+def test_chatgpt_and_claude_clients_both_read_when_claude_is_configured(two_client_wire, tokens):
+    for azp in (CLIENT_ID, CLAUDE_CLIENT_ID):
+        chats = tool_data(two_client_wire.tool("list_chats", token=tokens(azp=azp)))
+        assert {chat["chat_id"] for chat in chats["chats"]} == {CHAT_A, CHAT_B}
+        found = tool_data(two_client_wire.tool("search_messages", {"query": "invoice"}, token=tokens(azp=azp)))
+        assert found["messages"]
+        attachment = tool_result(two_client_wire.tool("read_attachment", {"attachment_id": PNG_ID},
+                                                      token=tokens(azp=azp)))
+        assert attachment["content"][1]["type"] == "image"
+
+
+def test_claude_client_is_rejected_until_it_is_configured(wire, tokens):
+    response = wire.tool("list_chats", token=tokens(azp=CLAUDE_CLIENT_ID))
+    assert response.status_code == 401
+    assert "chats" not in response.text
+
+
+@pytest.mark.parametrize("overrides", [
+    {"azp": "unknown-client"}, {"azp": CLAUDE_CLIENT_ID, "sub": "auth0|other-owner"},
+    {"azp": CLAUDE_CLIENT_ID, "aud": "https://other.example.invalid/mcp"},
+    {"azp": CLAUDE_CLIENT_ID, "iat": 1, "exp": 10000},
+])
+def test_unknown_client_or_wrong_claude_token_is_still_401(two_client_wire, tokens, overrides):
+    response = two_client_wire.tool("list_chats", token=tokens(**overrides))
+    assert response.status_code == 401
+    assert "chats" not in response.text
+
+
+def test_claude_token_without_read_scopes_is_rejected(two_client_wire, tokens):
+    assert two_client_wire.rpc("tools/list", token=tokens(azp=CLAUDE_CLIENT_ID, omit=("scope",))).status_code == 401
+    response = two_client_wire.rpc("tools/list", token=tokens(azp=CLAUDE_CLIENT_ID, scopes=("offline_access",)))
+    assert response.status_code == 403
+    assert "insufficient_scope" in response.headers["www-authenticate"]
+    response = two_client_wire.tool("read_attachment", {"attachment_id": PNG_ID},
+                                    token=tokens(azp=CLAUDE_CLIENT_ID, scopes=(MESSAGE_SCOPE,)))
+    assert response.json()["result"]["isError"] is True
+    assert PNG_ID not in response.text
+
+
+@pytest.mark.parametrize("token", [None, "a.b.c"])
+def test_401_challenge_tells_clients_which_scopes_to_request(wire, token):
+    response = wire.rpc("tools/list", token=token)
+    assert response.status_code == 401
+    challenge = response.headers["www-authenticate"]
+    assert challenge.startswith("Bearer ")
+    assert challenge.endswith(f'scope="{REQUESTED_SCOPES}"')
+    assert challenge.count("scope=") == 1
+    assert "resource_metadata=" in challenge

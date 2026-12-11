@@ -252,3 +252,21 @@ def test_configuration_errors_never_include_supplied_sensitive_values(valid_env,
     assert "synthetic-secret-marker" not in repr(error)
     assert error.__cause__ is None
     assert error.__suppress_context__
+
+
+def test_extra_client_ids_are_optional_and_parsed(valid_env):
+    settings = MCPSettings.from_env(valid_env)
+    assert settings.extra_client_ids == () and settings.client_ids == ("fakeclient",)
+    valid_env["FURNITURE_MCP_AUTH0_EXTRA_CLIENT_IDS"] = "claudeclient, otherclient"
+    settings = MCPSettings.from_env(valid_env)
+    assert settings.extra_client_ids == ("claudeclient", "otherclient")
+    assert settings.client_ids == ("fakeclient", "claudeclient", "otherclient")
+
+
+@pytest.mark.parametrize("value", [
+    "fakeclient", "claudeclient,claudeclient", "claudeclient,", ",claudeclient",
+    "a,,b", "*", "a,b,c,d", "bad client",
+])
+def test_unsafe_extra_client_ids_are_rejected(valid_env, value):
+    valid_env["FURNITURE_MCP_AUTH0_EXTRA_CLIENT_IDS"] = value
+    assert_invalid(valid_env)

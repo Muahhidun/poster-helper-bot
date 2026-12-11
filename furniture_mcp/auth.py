@@ -91,7 +91,7 @@ def _https_url(value: str, *, issuer: bool = False) -> bool:
 
 
 class Auth0Verifier(TokenVerifier):
-    """Validate one configured owner and one pre-registered OAuth client.
+    """Validate one configured owner and an explicit allowlist of OAuth clients.
 
     ``client`` is a test seam for an AsyncClient using MockTransport. Production
     callers omit it: the owned client disables environment proxies and redirects.
@@ -106,6 +106,7 @@ class Auth0Verifier(TokenVerifier):
         resource: str,
         owner_sub: str,
         client_id: str,
+        extra_client_ids: tuple[str, ...] = (),
         max_token_lifetime: int = 900,
         client: httpx.AsyncClient | None = None,
         min_issued_at: int = 0,
@@ -115,6 +116,11 @@ class Auth0Verifier(TokenVerifier):
         if any(not isinstance(value, str) or not value or len(value) > 1024
                for value in (owner_sub, client_id)):
             raise ValueError("Explicit owner subject and OAuth client ID are required")
+        if (not isinstance(extra_client_ids, tuple) or len(extra_client_ids) > 3
+                or any(not isinstance(value, str) or not value or len(value) > 1024
+                       for value in extra_client_ids)
+                or len({client_id, *extra_client_ids}) != 1 + len(extra_client_ids)):
+            raise ValueError("Extra OAuth client IDs must be distinct explicit values")
         if type(max_token_lifetime) is not int or not 1 <= max_token_lifetime <= 900:
             raise ValueError("Access-token lifetime must be between 1 and 900 seconds")
         if type(min_issued_at) is not int or min_issued_at < 0:
@@ -122,7 +128,7 @@ class Auth0Verifier(TokenVerifier):
         self._issuer = issuer
         self._resource = resource
         self._owner_sub = owner_sub
-        self._client_id = client_id
+        self._client_ids = (client_id, *extra_client_ids)
         self._max_token_lifetime = max_token_lifetime
         self._min_issued_at = min_issued_at
         self._jwks_url = issuer + ".well-known/jwks.json"
@@ -148,7 +154,7 @@ class Auth0Verifier(TokenVerifier):
             return False
         if not (_same(claims["iss"], self._issuer)
                 and _same(claims["sub"], self._owner_sub)
-                and _same(claims["azp"], self._client_id)):
+                and self._known_client(claims["azp"])):
             return False
         audience = claims["aud"]
         if isinstance(audience, str):
@@ -165,6 +171,11 @@ class Auth0Verifier(TokenVerifier):
         lifetime = claims["exp"] - claims["iat"]
         return (0 < lifetime <= self._max_token_lifetime
                 and claims["iat"] >= self._min_issued_at)
+
+    def _known_client(self, azp: str) -> bool:
+        # Compare against every entry (no early exit) to keep timing uniform.
+        matches = [_same(azp, client_id) for client_id in self._client_ids]
+        return any(matches)
 
     async def verify_token(self, token: str) -> AccessToken | None:
         """Fail closed without returning details or logging attacker-controlled data."""
@@ -201,7 +212,7 @@ class Auth0Verifier(TokenVerifier):
                 return None
             return AccessToken(
                 token=token,
-                client_id=self._client_id,
+                client_id=verified["azp"],
                 subject=self._owner_sub,
                 scopes=verified["scope"].split(" "),
                 expires_at=verified["exp"],
