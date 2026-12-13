@@ -444,7 +444,7 @@ def test_close_does_not_close_injected_client(factory):
     ("issuer", "https://localhost/"), ("issuer", "https://fixture-auth.invalid\\@attacker.invalid/"),
     ("resource", "http://fixture-mcp.invalid/mcp"), ("resource", "https://fixture-mcp.invalid/mcp?query"),
     ("owner_sub", ""), ("client_id", ""), ("owner_sub", None),
-    ("max_token_lifetime", 901), ("max_token_lifetime", 0), ("max_token_lifetime", True),
+    ("max_token_lifetime", 30 * 24 * 3600 + 1), ("max_token_lifetime", 0), ("max_token_lifetime", True),
     ("min_issued_at", -1), ("min_issued_at", True), ("min_issued_at", "0"),
 ])
 def test_unsafe_configuration_rejected_without_network(setting, value):
@@ -487,3 +487,15 @@ def test_unsafe_extra_client_configuration_is_rejected(extra):
     with pytest.raises(ValueError):
         Auth0Verifier(issuer=ISSUER, resource=RESOURCE, owner_sub=OWNER, client_id=CLIENT_ID,
                       extra_client_ids=extra)
+
+
+def test_long_lifetime_accepts_month_token_only_when_configured(factory, private_key):
+    month = 30 * 24 * 3600
+    now = int(time.time())
+    month_token = signed(private_key, payload=claims(iat=now - 1, exp=now - 1 + month))
+    default_verifier, _, _ = factory()
+    assert run(default_verifier.verify_token(month_token)) is None
+    long_verifier, _, _ = factory(max_token_lifetime=month)
+    assert run(long_verifier.verify_token(month_token)) is not None
+    too_long = signed(private_key, payload=claims(iat=now - 1, exp=now + month))
+    assert run(long_verifier.verify_token(too_long)) is None

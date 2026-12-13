@@ -96,7 +96,7 @@ def create_app(env: Mapping[str, str] | None = None, *, jwks_client=None, archiv
     verifier = Auth0Verifier(
         issuer=settings.issuer, resource=settings.resource, owner_sub=settings.owner_sub,
         client_id=settings.client_id, extra_client_ids=settings.extra_client_ids,
-        max_token_lifetime=900,
+        max_token_lifetime=settings.max_token_lifetime,
         min_issued_at=settings.min_issued_at, client=jwks_client,
     )
     if settings.archive_backend == 'http':

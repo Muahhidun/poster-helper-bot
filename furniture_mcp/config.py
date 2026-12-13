@@ -44,6 +44,16 @@ def _opaque(value: str, maximum: int = 256) -> bool:
             and all(32 < ord(c) < 127 for c in value) and value != "*")
 
 
+_MAX_TOKEN_LIFETIME = 30 * 24 * 3600
+
+
+def _lifetime(value: str) -> int:
+    """Whole seconds, 1 second to 30 days. Only plain digits are accepted."""
+    if not value.isdecimal() or len(value) > 8:
+        raise ValueError("Invalid token lifetime")
+    return int(value)
+
+
 def _client_list(value: str) -> tuple[str, ...]:
     """Comma-separated client IDs; empty means none. Blank entries are invalid."""
     if not value:
@@ -70,6 +80,9 @@ class MCPSettings:
     read_chat_ids: frozenset[str] = frozenset()
     owner_chat_ids: frozenset[str] = frozenset()
     min_issued_at: int = 0
+    # Longest accepted access token (exp - iat). Default 15 minutes; raise it only
+    # together with the Auth0 API token lifetime, for clients that cannot refresh.
+    max_token_lifetime: int = 900
     archive_backend: str = "sqlite"
     archive_url: str = ""
     archive_token: str = field(default="", repr=False)
@@ -102,6 +115,7 @@ class MCPSettings:
                 read_chat_ids=chat_ids(env.get("FURNITURE_READ_CHAT_IDS", "")),
                 owner_chat_ids=chat_ids(env.get("FURNITURE_MCP_CHAT_IDS", "")),
                 min_issued_at=int(env.get("FURNITURE_MCP_MIN_ISSUED_AT", "0")),
+                max_token_lifetime=_lifetime(env.get("FURNITURE_MCP_MAX_TOKEN_LIFETIME", "900")),
                 archive_backend=env.get("FURNITURE_MCP_ARCHIVE_BACKEND", "sqlite"),
                 archive_url=env.get("FURNITURE_MCP_ARCHIVE_URL", ""),
                 archive_token=env.get("FURNITURE_MCP_ARCHIVE_TOKEN", ""),
@@ -120,7 +134,9 @@ class MCPSettings:
                  and all(_opaque(c) and "," not in c for c in self.extra_client_ids)
                  and len(set(self.client_ids)) == len(self.client_ids)
                  and _opaque(self.instance_id) and type(self.min_issued_at) is int
-                 and 0 <= self.min_issued_at <= 253402300799)
+                 and 0 <= self.min_issued_at <= 253402300799
+                 and type(self.max_token_lifetime) is int
+                 and 1 <= self.max_token_lifetime <= _MAX_TOKEN_LIFETIME)
         if self.archive_backend == "sqlite":
             valid = valid and ReaderSettings(storage_dir=self.storage_dir).valid_storage(str(APP_ROOT))
         elif self.archive_backend == "http":

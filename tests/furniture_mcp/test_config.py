@@ -270,3 +270,15 @@ def test_extra_client_ids_are_optional_and_parsed(valid_env):
 def test_unsafe_extra_client_ids_are_rejected(valid_env, value):
     valid_env["FURNITURE_MCP_AUTH0_EXTRA_CLIENT_IDS"] = value
     assert_invalid(valid_env)
+
+
+def test_max_token_lifetime_defaults_to_fifteen_minutes_and_is_bounded(valid_env):
+    assert MCPSettings.from_env(valid_env).max_token_lifetime == 900
+    valid_env["FURNITURE_MCP_MAX_TOKEN_LIFETIME"] = "2592000"
+    assert MCPSettings.from_env(valid_env).max_token_lifetime == 2592000
+
+
+@pytest.mark.parametrize("value", ["0", "2592001", "-5", "15m", " 900", "", "1e6", "99999999999"])
+def test_unsafe_max_token_lifetime_rejected(valid_env, value):
+    valid_env["FURNITURE_MCP_MAX_TOKEN_LIFETIME"] = value
+    assert_invalid(valid_env)

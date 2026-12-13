@@ -34,6 +34,8 @@ _KID = re.compile(r"[\x21-\x7e]{1,128}\Z")
 _SCOPE = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*\Z")
 _JWT_PART = re.compile(r"[A-Za-z0-9_-]+\Z")
 _REQUIRED = ("iss", "aud", "sub", "exp", "iat", "azp", "scope")
+# Auth0 caps an API's access-token lifetime at 30 days; never accept longer.
+MAX_TOKEN_LIFETIME_CEILING = 30 * 24 * 3600
 
 
 def _object_without_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -121,8 +123,9 @@ class Auth0Verifier(TokenVerifier):
                        for value in extra_client_ids)
                 or len({client_id, *extra_client_ids}) != 1 + len(extra_client_ids)):
             raise ValueError("Extra OAuth client IDs must be distinct explicit values")
-        if type(max_token_lifetime) is not int or not 1 <= max_token_lifetime <= 900:
-            raise ValueError("Access-token lifetime must be between 1 and 900 seconds")
+        if (type(max_token_lifetime) is not int
+                or not 1 <= max_token_lifetime <= MAX_TOKEN_LIFETIME_CEILING):
+            raise ValueError("Access-token lifetime must be between 1 second and 30 days")
         if type(min_issued_at) is not int or min_issued_at < 0:
             raise ValueError("Local token cutoff must be a nonnegative integer")
         self._issuer = issuer
