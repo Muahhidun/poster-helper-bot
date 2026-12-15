@@ -8616,29 +8616,10 @@ def api_cafe_poster_data():
                     except Exception as e:
                         logger.debug(f"[CAFE SHIFT] getCashShifts error: {e}")
                         return None
-                        
-                async def _fetch_product_sales():
-                    try:
-                        return await client._request('GET', 'dash.getProductsSales', params={
-                            'dateFrom': date_param,
-                            'dateTo': date_param
-                        })
-                    except Exception as e:
-                        logger.debug(f"[CAFE SHIFT] getProductsSales error: {e}")
-                        return None
 
-                async def _fetch_categories():
-                    try:
-                        return await client._request('GET', 'menu.getCategories')
-                    except Exception as e:
-                        logger.debug(f"[CAFE SHIFT] getCategories error: {e}")
-                        return None
-
-                result, cash_shifts, products_result, categories_result = await asyncio.gather(
-                    _fetch_sales(), 
+                result, cash_shifts = await asyncio.gather(
+                    _fetch_sales(),
                     _fetch_cash_shifts(),
-                    _fetch_product_sales(),
-                    _fetch_categories()
                 )
 
                 # Process sales data
@@ -8671,25 +8652,6 @@ def api_cafe_poster_data():
                     if amount_end > 0:
                         poster_prev_shift_left = amount_end
 
-                # Process WeDrink sales
-                wedrink_sales = 0
-                wedrink_category_ids = set()
-                
-                # Find WeDrink category IDs
-                if categories_result and categories_result.get('response'):
-                    for c in categories_result['response']:
-                        if 'wedrink' in str(c.get('category_name', '')).lower():
-                            wedrink_category_ids.add(str(c.get('category_id')))
-                
-                if products_result and products_result.get('response'):
-                    for p in products_result['response']:
-                        # getProductsSales returns category_id
-                        cat_id = str(p.get('category_id'))
-                        cat_name = str(p.get('category_name', '')).lower()
-                        if cat_id in wedrink_category_ids or 'wedrink' in cat_name:
-                            val = float(p.get('payed_sum', p.get('sum', 0)))
-                            wedrink_sales += val
-                            
                 return {
                     'success': True,
                     'date': date_param,
@@ -8700,7 +8662,6 @@ def api_cafe_poster_data():
                     'poster_card': total_card,
                     'poster_cash': total_cash,
                     'poster_prev_shift_left': poster_prev_shift_left,
-                    'wedrink_sales': wedrink_sales,
                 }
             finally:
                 await client.close()
@@ -9380,65 +9341,6 @@ def api_cafe_transfers():
                     (tx.get('comment') or tx.get('description') or '').strip()
                     for tx in existing_transactions
                 }
-                wedrink_sales = float(closing.get('wedrink_sales', 0))
-                # If there are WeDrink sales, dynamically find category ID and add expense to tasks
-                if wedrink_sales > 0:
-                    try:
-                        # Poster API actually doesn't have finance.getExpenseCategories, use get_categories
-                        # We try both just in case, but gracefully fallback
-                        try:
-                            categories = await client.get_expense_categories()
-                        except Exception:
-                            categories = await client.get_categories()
-                            
-                        expense_cat_id = None
-                        for c in categories:
-                            cat_name = (c.get('name') or c.get('category_name') or '').lower()
-                            if 'единовремен' in cat_name or 'разовый' in cat_name:
-                                expense_cat_id = c.get('category_id') or c.get('id')
-                                break
-                        
-                        if expense_cat_id:
-                            dt = datetime.strptime(date, '%Y-%m-%d')
-                            tx_date = dt.strftime('%Y-%m-%d') + ' 22:00:00'
-                            legacy_marker = f"PHB shift cafe {date} wedrink"
-                            comment = _shift_operation_comment(
-                                'cafe', date, 'списание продаж WeDrink'
-                            )
-                            previous_comment = _legacy_shift_operation_comment(
-                                'cafe', date, 'списание продаж WeDrink'
-                            )
-                            if (
-                                legacy_marker in existing_comments
-                                or previous_comment in existing_comments
-                                or comment in existing_comments
-                            ):
-                                results.append({
-                                    'name': 'Расход WeDrink',
-                                    'amount': int(round(wedrink_sales)),
-                                    'already_exists': True,
-                                })
-                                logger.info("[CAFE TRANSFER] WeDrink expense already exists: %s", comment)
-                            else:
-                                tx_id = await client.create_transaction(
-                                    transaction_type=0, # Expense
-                                    category_id=expense_cat_id,
-                                    account_from_id=CAFE_ACCOUNTS['cash_left'],
-                                    amount=int(round(wedrink_sales)),
-                                    comment=comment,
-                                    date=tx_date
-                                )
-                                if tx_id:
-                                    # MUST append a dict to avoid JS TypeError on frontend
-                                    results.append({'name': 'Расход WeDrink', 'amount': int(round(wedrink_sales)), 'tx_id': tx_id})
-                                    existing_comments.add(comment)
-                                    logger.info(f"[CAFE TRANSFER] Created WeDrink expense: {int(round(wedrink_sales))}₸ (Cat ID: {expense_cat_id})")
-                        else:
-                            cat_names = [c.get('name') or c.get('category_name') for c in categories]
-                            logger.error(f"[CAFE TRANSFER] Category 'Единовременный расход' not found for WeDrink expense. Available categories: {cat_names}")
-                    except Exception as e:
-                        logger.error(f"[CAFE TRANSFER] Failed to process WeDrink expense: {e}")
-
                 # Format date for Poster API
                 dt = datetime.strptime(date, '%Y-%m-%d')
                 tx_date = dt.strftime('%Y-%m-%d') + ' 22:00:00'
@@ -9495,54 +9397,6 @@ def api_cafe_transfers():
         import traceback
         traceback.print_exc()
         return jsonify({'success': False, 'error': str(e)}), 500
-
-@app.route('/api/cafe/debug/wedrink')
-def api_cafe_debug_wedrink():
-    """Debug endpoint for WeDrink expense"""
-    info = resolve_cafe_info()
-    
-    from poster_client import PosterClient
-    import asyncio
-    
-    async def run_debug():
-        client = PosterClient(
-            telegram_user_id=info['telegram_user_id'],
-            poster_token=info['poster_token'],
-            poster_user_id=info['poster_user_id'],
-            poster_base_url=info['poster_base_url']
-        )
-        debug_info = {}
-        try:
-            try:
-                categories = await client.get_expense_categories()
-                debug_info['method'] = 'get_expense_categories'
-            except Exception as e:
-                categories = await client.get_categories()
-                debug_info['method'] = f'get_categories (fallback after {str(e)})'
-                
-            debug_info['categories_count'] = len(categories)
-            debug_info['all_categories'] = categories[:5] # just show first 5 objects to see their keys
-            
-            expense_cat_id = None
-            for c in categories:
-                cat_name = (c.get('name') or c.get('category_name') or '').lower()
-                if 'единовремен' in cat_name or 'разовый' in cat_name:
-                    expense_cat_id = c.get('category_id') or c.get('id')
-                    debug_info['matched_category'] = {'id': expense_cat_id, 'name': c.get('name') or c.get('category_name')}
-                    break
-                    
-            if not expense_cat_id:
-                debug_info['error'] = 'Category not found in the list above.'
-                
-        except Exception as e:
-            debug_info['error'] = str(e)
-        finally:
-            await client.close()
-            
-        return debug_info
-
-    return jsonify(run_async(run_debug()))
-
 
 # ==================== Main Dept Transfers ====================
 

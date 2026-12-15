@@ -7,26 +7,31 @@ from poster_client import PosterClient, find_existing_finance_transaction
 logger = logging.getLogger(__name__)
 
 
-# Нормы зарплаты донерщика по количеству проданных донеров
+# Нормы зарплаты донерщика по количеству проданных донеров:
+#   до 239 шт → 14,000₸ (минималка)
+#   240-259 → 15,000₸, 260-279 → 16,000₸, 280-299 → 17,000₸ ...
+#   и дальше +1,000₸ на каждые 20 донеров, без верхнего предела.
+DONER_MIN_SALARY = 14000
+DONER_FIRST_STEP_COUNT = 240
+DONER_STEP_COUNT = 20
+DONER_STEP_SALARY = 1000
+
+
+def doner_salary_for_count(total_count: int) -> int:
+    """Зарплата донерщика (тенге) по количеству проданных донеров."""
+    if total_count < DONER_FIRST_STEP_COUNT:
+        return DONER_MIN_SALARY
+    steps = (total_count - DONER_FIRST_STEP_COUNT) // DONER_STEP_COUNT + 1
+    return DONER_MIN_SALARY + steps * DONER_STEP_SALARY
+
+
+# Справочная таблица (верхняя граница диапазона → зарплата), для отчётов/скриптов
 DONER_SALARY_NORMS = {
-    # До 279 шт → 14,000₸ (минималка)
-    199: 14000,
-    219: 14000,
-    239: 14000,
-    259: 14000,
-    279: 14000,
-    # 280-299 → 15,000₸
-    299: 15000,
-    # 300-319 → 16,000₸
-    319: 16000,
-    # 320-339 → 17,000₸
-    339: 17000,
-    # 340-359 → 18,000₸
-    359: 18000,
-    # 360-379 → 19,000₸
-    379: 19000,
-    # 380-399 → 20,000₸
-    399: 20000,
+    DONER_FIRST_STEP_COUNT - 1: DONER_MIN_SALARY,
+    **{
+        upper: doner_salary_for_count(upper)
+        for upper in range(DONER_FIRST_STEP_COUNT + DONER_STEP_COUNT - 1, 400, DONER_STEP_COUNT)
+    },
 }
 
 
@@ -148,19 +153,9 @@ class DonerSalaryCalculator:
         Returns:
             Зарплата в тенге
         """
-        # Найти подходящую норму
-        for max_count, salary in sorted(DONER_SALARY_NORMS.items()):
-            if total_count <= max_count:
-                logger.info(f"💰 Зарплата донерщика: {total_count} шт → {salary}₸")
-                return salary
-
-        # Если больше максимума, берём последнюю норму
-        max_salary = DONER_SALARY_NORMS[max(DONER_SALARY_NORMS.keys())]
-        logger.warning(
-            f"⚠️ Количество донеров ({total_count}) превышает максимум ({max(DONER_SALARY_NORMS.keys())}). "
-            f"Используем максимальную зарплату: {max_salary}₸"
-        )
-        return max_salary
+        salary = doner_salary_for_count(total_count)
+        logger.info(f"💰 Зарплата донерщика: {total_count} шт → {salary}₸")
+        return salary
 
     async def create_salary_transaction(
         self,
