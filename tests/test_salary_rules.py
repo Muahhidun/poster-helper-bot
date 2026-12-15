@@ -13,22 +13,48 @@ from doner_salary import DonerSalaryCalculator
 from tests.conftest import TEST_USER_ID
 
 
-@pytest.mark.parametrize("doner_count", [0, 199, 200, 239, 240, 259, 279])
+@pytest.mark.parametrize("doner_count", [0, 199, 200, 239])
 def test_doner_salary_minimum_is_fourteen_thousand(doner_count):
     assert DonerSalaryCalculator(TEST_USER_ID).calculate_salary(doner_count) == 14_000
 
 
-def test_doner_salary_norms_continue_above_minimum():
-    calculator = DonerSalaryCalculator(TEST_USER_ID)
-    assert calculator.calculate_salary(280) == 15_000
-    assert calculator.calculate_salary(300) == 16_000
+@pytest.mark.parametrize(
+    ("doner_count", "expected"),
+    [
+        (240, 15_000),
+        (259, 15_000),
+        (260, 16_000),
+        (279, 16_000),
+        (280, 17_000),
+        (300, 18_000),
+        (380, 22_000),
+        (400, 23_000),
+    ],
+)
+def test_doner_salary_adds_thousand_every_twenty_from_240(doner_count, expected):
+    assert DonerSalaryCalculator(TEST_USER_ID).calculate_salary(doner_count) == expected
 
 
-@pytest.mark.parametrize("cashier_count", [2, 3])
-def test_main_cashier_salary_minimum_is_eight_thousand(cashier_count):
+@pytest.mark.parametrize(
+    ("cashier_count", "total_sales_tiyin", "expected"),
+    [
+        # 2 кассира: минималка 10 000 до 999 999₸, дальше прежние градации
+        (2, 0, 10_000),
+        (2, 50_000_000, 10_000),
+        (2, 99_999_900, 10_000),
+        (2, 100_000_000, 11_000),
+        (2, 110_000_000, 12_000),
+        # 3 кассира: минималка 9 000 до 1 099 999₸, дальше прежние градации
+        (3, 0, 9_000),
+        (3, 50_000_000, 9_000),
+        (3, 109_999_900, 9_000),
+        (3, 110_000_000, 10_000),
+        (3, 120_000_000, 11_000),
+    ],
+)
+def test_main_cashier_salary_minimums(cashier_count, total_sales_tiyin, expected):
     calculator = CashierSalaryCalculator(TEST_USER_ID)
-    assert calculator.calculate_salary(0, cashier_count) == 8_000
-    assert calculator.calculate_salary(50_000_000, cashier_count) == 8_000
+    assert calculator.calculate_salary(total_sales_tiyin, cashier_count) == expected
 
 
 @pytest.mark.parametrize(
